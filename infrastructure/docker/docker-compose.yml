@@ -1,0 +1,77 @@
+
+services:
+
+  # Main relational database
+  mysql:
+    image: mysql:8.4
+    container_name: stock-portfolio-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Cache
+  redis:
+    image: redis:7.4
+    container_name: stock-portfolio-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Domain event messaging
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: stock-portfolio-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+
+  # Reminder scheduling and JMS messaging
+  activemq:
+    image: apache/activemq-artemis:2.40.0
+    container_name: stock-portfolio-activemq
+    restart: unless-stopped
+    environment:
+      ARTEMIS_USER: ${ACTIVEMQ_USER}
+      ARTEMIS_PASSWORD: ${ACTIVEMQ_PASSWORD}
+    ports:
+      - "61616:61616"
+      - "8161:8161"
+    volumes:
+      - activemq_data:/var/lib/artemis-instance
+
+volumes:
+  mysql_data:
+  redis_data:
+  rabbitmq_data:
+  activemq_data:
