@@ -98,10 +98,9 @@ class SecurityConfigTest {
     void refreshIsPubliclyAccessibleAndOtherEndpointsRemainProtectedByDefault() throws Exception {
         when(authService.refresh(any(RefreshRequest.class))).thenReturn(RefreshResponse.builder()
                 .accessToken("new.signed.jwt.token")
+                .refreshToken("rotated-refresh-token")
                 .tokenType("Bearer")
                 .expiresIn(900)
-                .user(UserSummary.builder().id(1L).name("Utakarsh Jain")
-                        .email("utakarsh@example.com").role(Role.USER).build())
                 .build());
 
         mockMvc.perform(post("/api/auth/refresh")

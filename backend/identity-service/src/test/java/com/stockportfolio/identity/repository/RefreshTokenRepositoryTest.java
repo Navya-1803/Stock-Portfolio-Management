@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
@@ -21,6 +22,8 @@ import com.stockportfolio.identity.entity.RefreshToken;
 import com.stockportfolio.identity.entity.User;
 import com.stockportfolio.identity.enums.Role;
 import com.stockportfolio.identity.enums.UserStatus;
+
+import jakarta.persistence.LockModeType;
 
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -58,6 +61,31 @@ class RefreshTokenRepositoryTest {
     @Test
     void findByUnknownHashReturnsEmpty() {
         assertTrue(refreshTokenRepository.findByTokenHash("missing-hash").isEmpty());
+        assertTrue(refreshTokenRepository.findByTokenHashForUpdate("missing-hash").isEmpty());
+    }
+
+    @Test
+    void findByTokenHashForUpdateUsesPessimisticWriteLockAndReflectsRevocation() throws Exception {
+        Method method = RefreshTokenRepository.class.getMethod("findByTokenHashForUpdate", String.class);
+        LockModeType lockMode = method.getAnnotation(org.springframework.data.jpa.repository.Lock.class).value();
+        assertEquals(LockModeType.PESSIMISTIC_WRITE, lockMode);
+
+        User user = userRepository.save(user());
+        String oldHash = sha256Hex("old-" + UUID.randomUUID());
+        String newHash = sha256Hex("new-" + UUID.randomUUID());
+        RefreshToken oldToken = refreshTokenRepository.saveAndFlush(refreshToken(user, oldHash));
+        RefreshToken newToken = refreshTokenRepository.saveAndFlush(refreshToken(user, newHash));
+
+        RefreshToken locked = refreshTokenRepository.findByTokenHashForUpdate(oldHash).orElseThrow();
+        locked.setRevoked(true);
+        refreshTokenRepository.flush();
+
+        assertAll(
+                () -> assertEquals(oldToken.getId(), locked.getId()),
+                () -> assertTrue(refreshTokenRepository.findByTokenHashForUpdate(oldHash).orElseThrow().isRevoked()),
+                () -> assertFalse(refreshTokenRepository.findByTokenHashForUpdate(newHash).orElseThrow().isRevoked()),
+                () -> assertEquals(user.getId(), newToken.getUser().getId())
+        );
     }
 
     private String sha256Hex(String value) {

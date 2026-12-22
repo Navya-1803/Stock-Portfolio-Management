@@ -223,11 +223,10 @@ class AuthControllerTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.accessToken").value("new.signed.jwt"))
+                .andExpect(jsonPath("$.refreshToken").value("rotated-refresh-token"))
                 .andExpect(jsonPath("$.tokenType").value("Bearer"))
                 .andExpect(jsonPath("$.expiresIn").value(900))
-                .andExpect(jsonPath("$.user.id").value(1))
-                .andExpect(jsonPath("$.user.email").value("utakarsh@example.com"))
-                .andExpect(jsonPath("$.refreshToken").doesNotExist())
+                .andExpect(jsonPath("$.user").doesNotExist())
                 .andExpect(jsonPath("$.tokenHash").doesNotExist())
                 .andExpect(jsonPath("$.password").doesNotExist());
     }
@@ -289,14 +288,9 @@ class AuthControllerTest {
     private RefreshResponse refreshSuccessResponse() {
         return RefreshResponse.builder()
                 .accessToken("new.signed.jwt")
+                .refreshToken("rotated-refresh-token")
                 .tokenType("Bearer")
                 .expiresIn(900)
-                .user(UserSummary.builder()
-                        .id(1L)
-                        .name("Utakarsh Jain")
-                        .email("utakarsh@example.com")
-                        .role(Role.USER)
-                        .build())
                 .build();
     }
 

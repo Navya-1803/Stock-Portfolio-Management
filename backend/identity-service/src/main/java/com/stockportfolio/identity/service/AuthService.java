@@ -2,6 +2,7 @@ package com.stockportfolio.identity.service;
 
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.stockportfolio.identity.dto.LoginRequest;
 import com.stockportfolio.identity.dto.LoginResponse;
@@ -85,19 +86,16 @@ public class AuthService {
                 .build();
     }
 
+    @Transactional
     public RefreshResponse refresh(RefreshRequest request) {
-        User user = refreshTokenService.validateAndGetUser(request.getRefreshToken());
+        RefreshTokenService.RotationResult rotation =
+                refreshTokenService.rotate(request.getRefreshToken());
 
         return RefreshResponse.builder()
-                .accessToken(jwtService.generateAccessToken(user))
+                .accessToken(jwtService.generateAccessToken(rotation.user()))
+                .refreshToken(rotation.rawRefreshToken())
                 .tokenType("Bearer")
                 .expiresIn(jwtService.getAccessTokenExpirySeconds())
-                .user(UserSummary.builder()
-                        .id(user.getId())
-                        .name(user.getName())
-                        .email(user.getEmail())
-                        .role(user.getRole())
-                        .build())
                 .build();
     }
 }

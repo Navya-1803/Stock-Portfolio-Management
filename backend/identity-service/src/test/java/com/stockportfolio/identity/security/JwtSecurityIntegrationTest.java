@@ -160,7 +160,6 @@ class JwtSecurityIntegrationTest {
                 .andExpect(jsonPath("$.refreshToken").isNotEmpty())
                 .andReturn();
         String loginBody = loginResult.getResponse().getContentAsString();
-        String originalAccessToken = JsonPath.read(loginBody, "$.accessToken");
         String refreshToken = JsonPath.read(loginBody, "$.refreshToken");
 
         assertEquals(1, refreshTokenRepository.findAll().stream()
@@ -175,13 +174,15 @@ class JwtSecurityIntegrationTest {
                                 """.formatted(refreshToken)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                .andExpect(jsonPath("$.refreshToken").isNotEmpty())
                 .andExpect(jsonPath("$.tokenType").value("Bearer"))
                 .andExpect(jsonPath("$.expiresIn").value(900))
-                .andExpect(jsonPath("$.user.email").value(email))
-                .andExpect(jsonPath("$.refreshToken").doesNotExist())
                 .andExpect(jsonPath("$.tokenHash").doesNotExist())
                 .andReturn();
-        String renewedAccessToken = JsonPath.read(refreshResult.getResponse().getContentAsString(), "$.accessToken");
+        String responseBody = refreshResult.getResponse().getContentAsString();
+        String renewedAccessToken = JsonPath.read(responseBody, "$.accessToken");
+        String rotatedRefreshToken = JsonPath.read(responseBody, "$.refreshToken");
+        assertNotEquals(refreshToken, rotatedRefreshToken);
 
         mockMvc.perform(get("/api/test/me")
                         .header("Authorization", "Bearer " + renewedAccessToken))

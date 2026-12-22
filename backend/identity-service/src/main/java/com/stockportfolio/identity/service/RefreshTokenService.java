@@ -8,6 +8,7 @@ import java.time.LocalDateTime;
 import java.util.Base64;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.stockportfolio.identity.config.RefreshTokenProperties;
 import com.stockportfolio.identity.entity.RefreshToken;
@@ -31,27 +32,25 @@ public class RefreshTokenService {
         this.expiryDays = properties.getExpiryDays();
     }
 
-    public String generateAndPersist(User user) {
-        byte[] randomBytes = new byte[TOKEN_BYTES];
-        secureRandom.nextBytes(randomBytes);
-        String rawToken = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
+    public record RotationResult(User user, String rawRefreshToken) {
+    }
 
-        RefreshToken refreshToken = new RefreshToken();
-        refreshToken.setUser(user);
-        refreshToken.setTokenHash(hash(rawToken));
-        refreshToken.setExpiresAt(LocalDateTime.now().plusDays(expiryDays));
-        refreshToken.setRevoked(false);
+    public String generateAndPersist(User user) {
+        String rawToken = generateRawToken();
+
+        RefreshToken refreshToken = newToken(user, rawToken);
         refreshTokenRepository.save(refreshToken);
 
         return rawToken;
     }
 
-    public User validateAndGetUser(String rawToken) {
+    @Transactional
+    public RotationResult rotate(String rawToken) {
         if (rawToken == null || rawToken.isBlank() || isJwtFormat(rawToken)) {
             throw new InvalidRefreshTokenException();
         }
 
-        RefreshToken stored = refreshTokenRepository.findByTokenHash(hash(rawToken))
+        RefreshToken stored = refreshTokenRepository.findByTokenHashForUpdate(hash(rawToken))
                 .orElseThrow(InvalidRefreshTokenException::new);
 
         if (stored.isRevoked() || stored.getExpiresAt() == null
@@ -63,7 +62,13 @@ public class RefreshTokenService {
         if (user == null || user.getStatus() != UserStatus.ACTIVE) {
             throw new InvalidRefreshTokenException();
         }
-        return user;
+
+        stored.setRevoked(true);
+
+        String newRawToken = generateRawToken();
+        refreshTokenRepository.saveAndFlush(newToken(user, newRawToken));
+
+        return new RotationResult(user, newRawToken);
     }
 
     public String hash(String rawToken) {
@@ -79,6 +84,21 @@ public class RefreshTokenService {
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException("SHA-256 algorithm unavailable", ex);
         }
+    }
+
+    private String generateRawToken() {
+        byte[] randomBytes = new byte[TOKEN_BYTES];
+        secureRandom.nextBytes(randomBytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
+    }
+
+    private RefreshToken newToken(User user, String rawToken) {
+        RefreshToken token = new RefreshToken();
+        token.setUser(user);
+        token.setTokenHash(hash(rawToken));
+        token.setExpiresAt(LocalDateTime.now().plusDays(expiryDays));
+        token.setRevoked(false);
+        return token;
     }
 
     private boolean isJwtFormat(String token) {

@@ -213,9 +213,10 @@ class AuthServiceTest {
     }
 
     @Test
-    void refreshGeneratesNewAccessTokenForValidRefreshToken() {
+    void refreshRotatesTokenAndReturnsNewAccessTokenAndRefreshToken() {
         User active = user(passwordEncoder.encode(RAW_PASSWORD), UserStatus.ACTIVE, Role.USER);
-        when(refreshTokenService.validateAndGetUser("raw-refresh-token")).thenReturn(active);
+        when(refreshTokenService.rotate("raw-refresh-token"))
+                .thenReturn(new RefreshTokenService.RotationResult(active, "rotated-refresh-token"));
 
         RefreshResponse response = authService.refresh(RefreshRequest.builder()
                 .refreshToken("raw-refresh-token")
@@ -225,10 +226,7 @@ class AuthServiceTest {
         assertAll(
                 () -> assertEquals("Bearer", response.getTokenType()),
                 () -> assertEquals(EXPIRY_SECONDS, response.getExpiresIn()),
-                () -> assertEquals(1L, response.getUser().getId()),
-                () -> assertEquals("Utakarsh Jain", response.getUser().getName()),
-                () -> assertEquals("utakarsh@example.com", response.getUser().getEmail()),
-                () -> assertEquals(Role.USER, response.getUser().getRole()),
+                () -> assertEquals("rotated-refresh-token", response.getRefreshToken()),
                 () -> assertEquals("1", claims.getSubject()),
                 () -> assertEquals("utakarsh@example.com", claims.get("email", String.class)),
                 () -> assertEquals("USER", claims.get("role", String.class))
@@ -237,7 +235,7 @@ class AuthServiceTest {
 
     @Test
     void refreshRejectsInvalidRefreshToken() {
-        when(refreshTokenService.validateAndGetUser("bad-token"))
+        when(refreshTokenService.rotate("bad-token"))
                 .thenThrow(new InvalidRefreshTokenException());
 
         assertThrows(InvalidRefreshTokenException.class,

@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -39,20 +40,20 @@ class RefreshTokenServiceTest {
     private RefreshTokenRepository refreshTokenRepository;
 
     private RefreshTokenService refreshTokenService;
+    private User activeUser;
 
     @BeforeEach
     void setUp() {
         RefreshTokenProperties properties = new RefreshTokenProperties();
         properties.setExpiryDays(EXPIRY_DAYS);
         refreshTokenService = new RefreshTokenService(refreshTokenRepository, properties);
+        activeUser = user(UserStatus.ACTIVE);
     }
 
     @Test
     void generateAndPersistStoresOnlySha256HashAndExpiry() {
-        User user = user(UserStatus.ACTIVE);
         LocalDateTime before = LocalDateTime.now();
-
-        String rawToken = refreshTokenService.generateAndPersist(user);
+        String rawToken = refreshTokenService.generateAndPersist(activeUser);
 
         ArgumentCaptor<RefreshToken> captor = ArgumentCaptor.forClass(RefreshToken.class);
         verify(refreshTokenRepository).save(captor.capture());
@@ -64,7 +65,7 @@ class RefreshTokenServiceTest {
                 () -> assertEquals(refreshTokenService.hash(rawToken), saved.getTokenHash()),
                 () -> assertEquals(64, saved.getTokenHash().length()),
                 () -> assertTrue(saved.getTokenHash().matches("[0-9a-f]{64}")),
-                () -> assertSame(user, saved.getUser()),
+                () -> assertSame(activeUser, saved.getUser()),
                 () -> assertFalse(saved.isRevoked()),
                 () -> assertFalse(saved.getExpiresAt().isBefore(before.plusDays(EXPIRY_DAYS))),
                 () -> assertFalse(saved.getExpiresAt().isAfter(LocalDateTime.now().plusDays(EXPIRY_DAYS).plusSeconds(5)))
@@ -73,12 +74,8 @@ class RefreshTokenServiceTest {
 
     @Test
     void generatedTokensAreUnique() {
-        User user = user(UserStatus.ACTIVE);
-        String first = refreshTokenService.generateAndPersist(user);
-        String second = refreshTokenService.generateAndPersist(user);
-
-        assertNotEquals(first, second);
-        assertNotEquals(refreshTokenService.hash(first), refreshTokenService.hash(second));
+        assertNotEquals(refreshTokenService.generateAndPersist(activeUser),
+                refreshTokenService.generateAndPersist(activeUser));
     }
 
     @Test
@@ -89,73 +86,114 @@ class RefreshTokenServiceTest {
     }
 
     @Test
-    void validateAndGetUserReturnsUserForValidNonExpiredToken() {
-        String rawToken = "valid-raw-refresh-token";
-        User user = user(UserStatus.ACTIVE);
-        when(refreshTokenRepository.findByTokenHash(refreshTokenService.hash(rawToken)))
-                .thenReturn(Optional.of(stored(user, LocalDateTime.now().plusDays(3), false)));
+    void rotateRevokesOldTokenAndReturnsNewRawTokenStoredOnlyAsHash() {
+        LocalDateTime before = LocalDateTime.now();
+        String oldRawToken = "valid-old-refresh-token";
+        String oldHash = refreshTokenService.hash(oldRawToken);
+        RefreshToken oldRecord = stored(activeUser, oldHash, LocalDateTime.now().plusDays(3), false);
+        when(refreshTokenRepository.findByTokenHashForUpdate(oldHash))
+                .thenReturn(Optional.of(oldRecord));
 
-        assertSame(user, refreshTokenService.validateAndGetUser(rawToken));
+        RefreshTokenService.RotationResult result = refreshTokenService.rotate(oldRawToken);
+
+        ArgumentCaptor<RefreshToken> captor = ArgumentCaptor.forClass(RefreshToken.class);
+        verify(refreshTokenRepository).saveAndFlush(captor.capture());
+        RefreshToken newRecord = captor.getValue();
+
+        assertAll(
+                () -> assertTrue(oldRecord.isRevoked(), "Old token must be revoked"),
+                () -> assertSame(activeUser, result.user()),
+                () -> assertNotEquals(oldRawToken, result.rawRefreshToken()),
+                () -> assertNotEquals(result.rawRefreshToken(), newRecord.getTokenHash()),
+                () -> assertEquals(refreshTokenService.hash(result.rawRefreshToken()), newRecord.getTokenHash()),
+                () -> assertNotEquals(oldHash, newRecord.getTokenHash()),
+                () -> assertTrue(newRecord.getTokenHash().matches("[0-9a-f]{64}")),
+                () -> assertSame(activeUser, newRecord.getUser()),
+                () -> assertFalse(newRecord.isRevoked()),
+                () -> assertFalse(newRecord.getExpiresAt().isBefore(before.plusDays(EXPIRY_DAYS))),
+                () -> assertFalse(newRecord.getExpiresAt().isAfter(LocalDateTime.now().plusDays(EXPIRY_DAYS).plusSeconds(5)))
+        );
     }
 
     @Test
-    void validateAndGetUserRejectsUnknownToken() {
+    void rotateUsesPessimisticWriteLockLookup() {
+        String oldRawToken = "lock-checked-refresh-token";
+        String oldHash = refreshTokenService.hash(oldRawToken);
+        when(refreshTokenRepository.findByTokenHashForUpdate(oldHash))
+                .thenReturn(Optional.of(stored(activeUser, oldHash, LocalDateTime.now().plusDays(3), false)));
+
+        refreshTokenService.rotate(oldRawToken);
+
+        verify(refreshTokenRepository).findByTokenHashForUpdate(oldHash);
+    }
+
+    @Test
+    void rotateRejectsUnknownTokenWithoutWriting() {
         String rawToken = "unknown-refresh-token";
-        when(refreshTokenRepository.findByTokenHash(refreshTokenService.hash(rawToken)))
+        when(refreshTokenRepository.findByTokenHashForUpdate(refreshTokenService.hash(rawToken)))
                 .thenReturn(Optional.empty());
 
-        assertThrows(InvalidRefreshTokenException.class,
-                () -> refreshTokenService.validateAndGetUser(rawToken));
+        assertThrows(InvalidRefreshTokenException.class, () -> refreshTokenService.rotate(rawToken));
+        verify(refreshTokenRepository, never()).saveAndFlush(any());
     }
 
     @Test
-    void validateAndGetUserRejectsExpiredToken() {
+    void rotateRejectsExpiredTokenWithoutRevokingOrWriting() {
         String rawToken = "expired-refresh-token";
-        User user = user(UserStatus.ACTIVE);
-        when(refreshTokenRepository.findByTokenHash(refreshTokenService.hash(rawToken)))
-                .thenReturn(Optional.of(stored(user, LocalDateTime.now().minusSeconds(1), false)));
+        String hash = refreshTokenService.hash(rawToken);
+        RefreshToken record = stored(activeUser, hash, LocalDateTime.now().minusSeconds(1), false);
+        when(refreshTokenRepository.findByTokenHashForUpdate(hash)).thenReturn(Optional.of(record));
 
-        assertThrows(InvalidRefreshTokenException.class,
-                () -> refreshTokenService.validateAndGetUser(rawToken));
+        assertThrows(InvalidRefreshTokenException.class, () -> refreshTokenService.rotate(rawToken));
+        assertAll(
+                () -> assertFalse(record.isRevoked()),
+                () -> verify(refreshTokenRepository, never()).saveAndFlush(any())
+        );
     }
 
     @Test
-    void validateAndGetUserRejectsRevokedToken() {
+    void rotateRejectsRevokedTokenWithoutWriting() {
         String rawToken = "revoked-refresh-token";
-        User user = user(UserStatus.ACTIVE);
-        when(refreshTokenRepository.findByTokenHash(refreshTokenService.hash(rawToken)))
-                .thenReturn(Optional.of(stored(user, LocalDateTime.now().plusDays(3), true)));
+        String hash = refreshTokenService.hash(rawToken);
+        when(refreshTokenRepository.findByTokenHashForUpdate(hash))
+                .thenReturn(Optional.of(stored(activeUser, hash, LocalDateTime.now().plusDays(3), true)));
 
-        assertThrows(InvalidRefreshTokenException.class,
-                () -> refreshTokenService.validateAndGetUser(rawToken));
+        assertThrows(InvalidRefreshTokenException.class, () -> refreshTokenService.rotate(rawToken));
+        verify(refreshTokenRepository, never()).saveAndFlush(any());
     }
 
     @Test
-    void validateAndGetUserRejectsInactiveUser() {
-        String rawToken = "inactive-user-refresh-token";
-        when(refreshTokenRepository.findByTokenHash(refreshTokenService.hash(rawToken)))
-                .thenReturn(Optional.of(stored(user(UserStatus.INACTIVE), LocalDateTime.now().plusDays(3), false)));
-
-        assertThrows(InvalidRefreshTokenException.class,
-                () -> refreshTokenService.validateAndGetUser(rawToken));
+    void rotateRejectsInactiveUser() {
+        assertRotationRejectedForStatus(UserStatus.INACTIVE);
     }
 
     @Test
-    void validateAndGetUserRejectsBlockedUser() {
-        String rawToken = "blocked-user-refresh-token";
-        when(refreshTokenRepository.findByTokenHash(refreshTokenService.hash(rawToken)))
-                .thenReturn(Optional.of(stored(user(UserStatus.BLOCKED), LocalDateTime.now().plusDays(3), false)));
-
-        assertThrows(InvalidRefreshTokenException.class,
-                () -> refreshTokenService.validateAndGetUser(rawToken));
+    void rotateRejectsBlockedUser() {
+        assertRotationRejectedForStatus(UserStatus.BLOCKED);
     }
 
     @Test
-    void validateAndGetUserNeverAcceptsJwtAccessToken() {
+    void rotateNeverAcceptsJwtAccessToken() {
         String accessToken = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature";
 
-        assertThrows(InvalidRefreshTokenException.class,
-                () -> refreshTokenService.validateAndGetUser(accessToken));
+        assertThrows(InvalidRefreshTokenException.class, () -> refreshTokenService.rotate(accessToken));
+        verify(refreshTokenRepository, never()).findByTokenHashForUpdate(any());
+    }
+
+    @Test
+    void rotateRejectsBlankToken() {
+        assertThrows(InvalidRefreshTokenException.class, () -> refreshTokenService.rotate("   "));
+        verify(refreshTokenRepository, never()).findByTokenHashForUpdate(any());
+    }
+
+    private void assertRotationRejectedForStatus(UserStatus status) {
+        String rawToken = status.name().toLowerCase() + "-user-refresh-token";
+        String hash = refreshTokenService.hash(rawToken);
+        when(refreshTokenRepository.findByTokenHashForUpdate(hash))
+                .thenReturn(Optional.of(stored(user(status), hash, LocalDateTime.now().plusDays(3), false)));
+
+        assertThrows(InvalidRefreshTokenException.class, () -> refreshTokenService.rotate(rawToken));
+        verify(refreshTokenRepository, never()).saveAndFlush(any());
     }
 
     private User user(UserStatus status) {
@@ -168,10 +206,10 @@ class RefreshTokenServiceTest {
         return user;
     }
 
-    private RefreshToken stored(User user, LocalDateTime expiresAt, boolean revoked) {
+    private RefreshToken stored(User user, String tokenHash, LocalDateTime expiresAt, boolean revoked) {
         RefreshToken token = new RefreshToken();
         token.setUser(user);
-        token.setTokenHash("stored-hash");
+        token.setTokenHash(tokenHash);
         token.setExpiresAt(expiresAt);
         token.setRevoked(revoked);
         return token;

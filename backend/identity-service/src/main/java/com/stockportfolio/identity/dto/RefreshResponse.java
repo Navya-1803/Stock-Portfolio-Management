@@ -14,7 +14,7 @@ import lombok.Setter;
 public class RefreshResponse {
 
     private String accessToken;
+    private String refreshToken;
     private String tokenType;
     private long expiresIn;
-    private UserSummary user;
 }
