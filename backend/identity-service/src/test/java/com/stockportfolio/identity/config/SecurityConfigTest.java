@@ -30,6 +30,7 @@ import com.stockportfolio.identity.dto.UserSummary;
 import com.stockportfolio.identity.enums.Role;
 import com.stockportfolio.identity.enums.UserStatus;
 import com.stockportfolio.identity.service.AuthService;
+import com.stockportfolio.identity.service.JwtService;
 
 @WebMvcTest(AuthController.class)
 @Import(SecurityConfig.class)
@@ -43,6 +44,9 @@ class SecurityConfigTest {
 
     @MockitoBean
     private AuthService authService;
+
+    @MockitoBean
+    private JwtService jwtService;
 
     @Test
     void passwordEncoderBeanIsBcrypt() {

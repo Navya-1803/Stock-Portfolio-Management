@@ -30,6 +30,7 @@ import com.stockportfolio.identity.enums.UserStatus;
 import com.stockportfolio.identity.exception.EmailAlreadyExistsException;
 import com.stockportfolio.identity.exception.InvalidCredentialsException;
 import com.stockportfolio.identity.service.AuthService;
+import com.stockportfolio.identity.service.JwtService;
 
 @WebMvcTest(AuthController.class)
 @Import(SecurityConfig.class)
@@ -55,6 +56,9 @@ class AuthControllerTest {
 
     @MockitoBean
     private AuthService authService;
+
+    @MockitoBean
+    private JwtService jwtService;
 
     @Test
     void registerReturns201WithoutExposingPassword() throws Exception {
