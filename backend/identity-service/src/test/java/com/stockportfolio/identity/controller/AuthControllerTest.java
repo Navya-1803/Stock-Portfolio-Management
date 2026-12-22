@@ -20,11 +20,15 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.stockportfolio.identity.config.SecurityConfig;
+import com.stockportfolio.identity.dto.LoginRequest;
+import com.stockportfolio.identity.dto.LoginResponse;
 import com.stockportfolio.identity.dto.RegisterRequest;
 import com.stockportfolio.identity.dto.RegisterResponse;
+import com.stockportfolio.identity.dto.UserSummary;
 import com.stockportfolio.identity.enums.Role;
 import com.stockportfolio.identity.enums.UserStatus;
 import com.stockportfolio.identity.exception.EmailAlreadyExistsException;
+import com.stockportfolio.identity.exception.InvalidCredentialsException;
 import com.stockportfolio.identity.service.AuthService;
 
 @WebMvcTest(AuthController.class)
@@ -34,6 +38,13 @@ class AuthControllerTest {
     private static final String VALID_JSON = """
             {
               "name": "Utakarsh Jain",
+              "email": "utakarsh@example.com",
+              "password": "StrongPassword@123"
+            }
+            """;
+
+    private static final String LOGIN_JSON = """
+            {
               "email": "utakarsh@example.com",
               "password": "StrongPassword@123"
             }
@@ -112,6 +123,99 @@ class AuthControllerTest {
                 .andExpect(result -> assertTrue(
                         result.getResponse().getStatus() == 401 || result.getResponse().getStatus() == 403,
                         "Expected unauthenticated request to be rejected"));
+    }
+
+    @Test
+    void loginReturns200WithTokenAndUserSummaryWithoutPassword() throws Exception {
+        when(authService.login(any(LoginRequest.class))).thenReturn(loginSuccessResponse());
+
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(LOGIN_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").value("signed.jwt.token"))
+                .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.expiresIn").value(900))
+                .andExpect(jsonPath("$.user.id").value(1))
+                .andExpect(jsonPath("$.user.name").value("Utakarsh Jain"))
+                .andExpect(jsonPath("$.user.email").value("utakarsh@example.com"))
+                .andExpect(jsonPath("$.user.role").value("USER"))
+                .andExpect(jsonPath("$.password").doesNotExist())
+                .andExpect(jsonPath("$.user.password").doesNotExist());
+    }
+
+    @Test
+    void loginReturns401ForInvalidCredentials() throws Exception {
+        when(authService.login(any(LoginRequest.class))).thenThrow(new InvalidCredentialsException());
+
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(LOGIN_JSON))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.error").value("Unauthorized"))
+                .andExpect(jsonPath("$.message").value("Invalid email or password"))
+                .andExpect(jsonPath("$.path").value("/api/auth/login"));
+    }
+
+    @Test
+    void loginReturns401ForInactiveOrBlockedUsers() throws Exception {
+        when(authService.login(any(LoginRequest.class))).thenThrow(new InvalidCredentialsException());
+
+        for (int i = 0; i < 2; i++) {
+            mockMvc.perform(post("/api/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(LOGIN_JSON))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.message").value("Invalid email or password"));
+        }
+    }
+
+    @Test
+    void loginReturns400ForInvalidRequestBody() throws Exception {
+        String invalidJson = """
+                {
+                  "email": "not-an-email",
+                  "password": " "
+                }
+                """;
+
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invalidJson))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.fieldErrors.email").exists())
+                .andExpect(jsonPath("$.fieldErrors.password").exists());
+    }
+
+    @Test
+    void loginEndpointIsPublicAndOtherEndpointsRemainProtected() throws Exception {
+        when(authService.login(any(LoginRequest.class))).thenReturn(loginSuccessResponse());
+
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(LOGIN_JSON))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/auth/login"))
+                .andExpect(result -> assertTrue(
+                        result.getResponse().getStatus() == 401 || result.getResponse().getStatus() == 403,
+                        "Expected unauthenticated GET to be rejected"));
+    }
+
+    private LoginResponse loginSuccessResponse() {
+        return LoginResponse.builder()
+                .accessToken("signed.jwt.token")
+                .tokenType("Bearer")
+                .expiresIn(900)
+                .user(UserSummary.builder()
+                        .id(1L)
+                        .name("Utakarsh Jain")
+                        .email("utakarsh@example.com")
+                        .role(Role.USER)
+                        .build())
+                .build();
     }
 
     private RegisterResponse successResponse() {

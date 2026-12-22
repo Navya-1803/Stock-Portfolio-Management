@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.stockportfolio.identity.entity.User;
@@ -22,6 +23,7 @@ import com.stockportfolio.identity.enums.UserStatus;
 import com.stockportfolio.identity.repository.UserRepository;
 
 @SpringBootTest
+@ActiveProfiles("test")
 @Transactional
 class UserDatabaseFoundationTest {
 

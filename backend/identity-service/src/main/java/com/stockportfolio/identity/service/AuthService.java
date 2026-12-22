@@ -3,12 +3,16 @@ package com.stockportfolio.identity.service;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
+import com.stockportfolio.identity.dto.LoginRequest;
+import com.stockportfolio.identity.dto.LoginResponse;
 import com.stockportfolio.identity.dto.RegisterRequest;
 import com.stockportfolio.identity.dto.RegisterResponse;
+import com.stockportfolio.identity.dto.UserSummary;
 import com.stockportfolio.identity.entity.User;
 import com.stockportfolio.identity.enums.Role;
 import com.stockportfolio.identity.enums.UserStatus;
 import com.stockportfolio.identity.exception.EmailAlreadyExistsException;
+import com.stockportfolio.identity.exception.InvalidCredentialsException;
 import com.stockportfolio.identity.repository.UserRepository;
 
 @Service
@@ -16,10 +20,12 @@ public class AuthService {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
+    private final JwtService jwtService;
 
-    public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder) {
+    public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder, JwtService jwtService) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
+        this.jwtService = jwtService;
     }
 
     public RegisterResponse register(RegisterRequest request) {
@@ -43,6 +49,31 @@ public class AuthService {
                 .role(saved.getRole())
                 .status(saved.getStatus())
                 .createdAt(saved.getCreatedAt())
+                .build();
+    }
+
+    public LoginResponse login(LoginRequest request) {
+        User user = userRepository.findByEmail(request.getEmail())
+                .orElseThrow(InvalidCredentialsException::new);
+
+        if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {
+            throw new InvalidCredentialsException();
+        }
+
+        if (user.getStatus() != UserStatus.ACTIVE) {
+            throw new InvalidCredentialsException();
+        }
+
+        return LoginResponse.builder()
+                .accessToken(jwtService.generateAccessToken(user))
+                .tokenType("Bearer")
+                .expiresIn(jwtService.getAccessTokenExpirySeconds())
+                .user(UserSummary.builder()
+                        .id(user.getId())
+                        .name(user.getName())
+                        .email(user.getEmail())
+                        .role(user.getRole())
+                        .build())
                 .build();
     }
 }

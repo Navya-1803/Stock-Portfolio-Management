@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Optional;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -49,11 +51,35 @@ class UserRepositoryTest {
         assertEquals(email, saved.getEmail());
     }
 
+    @Test
+    void findByEmailReturnsEmptyWhenEmailDoesNotExist() {
+        Optional<User> found = userRepository.findByEmail("missing-user-" + System.nanoTime() + "@example.com");
+        assertTrue(found.isEmpty());
+    }
+
+    @Test
+    void findByEmailReturnsSavedUserWithPasswordHash() {
+        String email = "repo-login-" + System.nanoTime() + "@example.com";
+        String hash = "$2b$12$KIXQnhK9Y0kPBq3H6V5E9uZ/J0H2Z9mC3p0oFhH7yW1s9uG0y1y2O";
+        User saved = userRepository.saveAndFlush(user(email, hash));
+
+        Optional<User> found = userRepository.findByEmail(email);
+
+        assertTrue(found.isPresent());
+        assertEquals(saved.getId(), found.get().getId());
+        assertEquals(hash, found.get().getPassword());
+        assertEquals(UserStatus.ACTIVE, found.get().getStatus());
+    }
+
     private User user(String email) {
+        return user(email, "hashed-password-placeholder");
+    }
+
+    private User user(String email, String passwordHash) {
         User user = new User();
         user.setName("Repository Test User");
         user.setEmail(email);
-        user.setPassword("hashed-password-placeholder");
+        user.setPassword(passwordHash);
         return user;
     }
 }
