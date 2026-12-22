@@ -1,5 +1,7 @@
 package com.stockportfolio.identity.security;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -34,7 +36,9 @@ import com.jayway.jsonpath.JsonPath;
 import com.stockportfolio.identity.config.JwtProperties;
 import com.stockportfolio.identity.entity.User;
 import com.stockportfolio.identity.enums.Role;
+import com.stockportfolio.identity.repository.RefreshTokenRepository;
 import com.stockportfolio.identity.service.JwtService;
+import com.stockportfolio.identity.service.RefreshTokenService;
 
 import jakarta.servlet.Filter;
 
@@ -50,6 +54,12 @@ class JwtSecurityIntegrationTest {
 
     @Autowired
     private FilterChainProxy filterChainProxy;
+
+    @Autowired
+    private RefreshTokenRepository refreshTokenRepository;
+
+    @Autowired
+    private RefreshTokenService refreshTokenService;
 
     @Value("${jwt.secret}")
     private String jwtSecret;
@@ -136,6 +146,80 @@ class JwtSecurityIntegrationTest {
     }
 
     @Test
+    void refreshEndpointIsPublicAndRenewsAccessTokenUsingHashedRefreshToken() throws Exception {
+        String email = uniqueEmail();
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(registerJson(email)))
+                .andExpect(status().isCreated());
+
+        MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginJson(email, "StrongPassword@123")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.refreshToken").isNotEmpty())
+                .andReturn();
+        String loginBody = loginResult.getResponse().getContentAsString();
+        String originalAccessToken = JsonPath.read(loginBody, "$.accessToken");
+        String refreshToken = JsonPath.read(loginBody, "$.refreshToken");
+
+        assertEquals(1, refreshTokenRepository.findAll().stream()
+                .filter(stored -> stored.getTokenHash().equals(refreshTokenService.hash(refreshToken)))
+                .count());
+        assertNotEquals(refreshToken, refreshTokenService.hash(refreshToken));
+
+        MvcResult refreshResult = mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"%s"}
+                                """.formatted(refreshToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.expiresIn").value(900))
+                .andExpect(jsonPath("$.user.email").value(email))
+                .andExpect(jsonPath("$.refreshToken").doesNotExist())
+                .andExpect(jsonPath("$.tokenHash").doesNotExist())
+                .andReturn();
+        String renewedAccessToken = JsonPath.read(refreshResult.getResponse().getContentAsString(), "$.accessToken");
+
+        mockMvc.perform(get("/api/test/me")
+                        .header("Authorization", "Bearer " + renewedAccessToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value(email));
+    }
+
+    @Test
+    void accessTokenIsNotAcceptedAsRefreshToken() throws Exception {
+        String accessToken = registerAndLogin();
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"%s"}
+                                """.formatted(accessToken)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.message").value("Invalid refresh token"));
+    }
+
+    @Test
+    void revokedRefreshTokenIsRejected() throws Exception {
+        String refreshToken = loginAndGetRefreshToken(uniqueEmail());
+        com.stockportfolio.identity.entity.RefreshToken stored = refreshTokenRepository
+                .findByTokenHash(refreshTokenService.hash(refreshToken)).orElseThrow();
+        stored.setRevoked(true);
+        refreshTokenRepository.saveAndFlush(stored);
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"%s"}
+                                """.formatted(refreshToken)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.message").value("Invalid refresh token"));
+    }
+
+    @Test
     void jwtFilterIsRegisteredBeforeAuthorizationFilter() {
         List<Filter> filters = filterChainProxy.getFilters("/api/test/me");
         assertNotNull(filters);
@@ -158,7 +242,14 @@ class JwtSecurityIntegrationTest {
     }
 
     private String registerAndLogin() throws Exception {
-        String email = uniqueEmail();
+        return JsonPath.read(loginAndGetResponseBody(uniqueEmail()), "$.accessToken");
+    }
+
+    private String loginAndGetRefreshToken(String email) throws Exception {
+        return JsonPath.read(loginAndGetResponseBody(email), "$.refreshToken");
+    }
+
+    private String loginAndGetResponseBody(String email) throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(registerJson(email)))
@@ -169,7 +260,7 @@ class JwtSecurityIntegrationTest {
                         .content(loginJson(email, "StrongPassword@123")))
                 .andExpect(status().isOk())
                 .andReturn();
-        return JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
+        return result.getResponse().getContentAsString();
     }
 
     private JwtService jwtService(String secret, long expirySeconds) {

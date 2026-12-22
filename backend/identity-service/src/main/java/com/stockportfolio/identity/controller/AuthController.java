@@ -9,6 +9,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.stockportfolio.identity.dto.LoginRequest;
 import com.stockportfolio.identity.dto.LoginResponse;
+import com.stockportfolio.identity.dto.RefreshRequest;
+import com.stockportfolio.identity.dto.RefreshResponse;
 import com.stockportfolio.identity.dto.RegisterRequest;
 import com.stockportfolio.identity.dto.RegisterResponse;
 import com.stockportfolio.identity.service.AuthService;
@@ -34,5 +36,10 @@ public class AuthController {
     @PostMapping("/login")
     public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
         return ResponseEntity.ok(authService.login(request));
+    }
+
+    @PostMapping("/refresh")
+    public ResponseEntity<RefreshResponse> refresh(@Valid @RequestBody RefreshRequest request) {
+        return ResponseEntity.ok(authService.refresh(request));
     }
 }

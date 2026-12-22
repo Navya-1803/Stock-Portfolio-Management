@@ -22,6 +22,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.stockportfolio.identity.config.SecurityConfig;
 import com.stockportfolio.identity.dto.LoginRequest;
 import com.stockportfolio.identity.dto.LoginResponse;
+import com.stockportfolio.identity.dto.RefreshRequest;
+import com.stockportfolio.identity.dto.RefreshResponse;
 import com.stockportfolio.identity.dto.RegisterRequest;
 import com.stockportfolio.identity.dto.RegisterResponse;
 import com.stockportfolio.identity.dto.UserSummary;
@@ -29,6 +31,7 @@ import com.stockportfolio.identity.enums.Role;
 import com.stockportfolio.identity.enums.UserStatus;
 import com.stockportfolio.identity.exception.EmailAlreadyExistsException;
 import com.stockportfolio.identity.exception.InvalidCredentialsException;
+import com.stockportfolio.identity.exception.InvalidRefreshTokenException;
 import com.stockportfolio.identity.service.AuthService;
 import com.stockportfolio.identity.service.JwtService;
 
@@ -140,6 +143,7 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.accessToken").value("signed.jwt.token"))
                 .andExpect(jsonPath("$.tokenType").value("Bearer"))
                 .andExpect(jsonPath("$.expiresIn").value(900))
+                .andExpect(jsonPath("$.refreshToken").value("raw-refresh-token"))
                 .andExpect(jsonPath("$.user.id").value(1))
                 .andExpect(jsonPath("$.user.name").value("Utakarsh Jain"))
                 .andExpect(jsonPath("$.user.email").value("utakarsh@example.com"))
@@ -208,11 +212,100 @@ class AuthControllerTest {
                         "Expected unauthenticated GET to be rejected"));
     }
 
+    @Test
+    void refreshReturns200WithNewAccessToken() throws Exception {
+        when(authService.refresh(any(RefreshRequest.class))).thenReturn(refreshSuccessResponse());
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"raw-refresh-token"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").value("new.signed.jwt"))
+                .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.expiresIn").value(900))
+                .andExpect(jsonPath("$.user.id").value(1))
+                .andExpect(jsonPath("$.user.email").value("utakarsh@example.com"))
+                .andExpect(jsonPath("$.refreshToken").doesNotExist())
+                .andExpect(jsonPath("$.tokenHash").doesNotExist())
+                .andExpect(jsonPath("$.password").doesNotExist());
+    }
+
+    @Test
+    void refreshReturns401ForInvalidExpiredOrRevokedToken() throws Exception {
+        when(authService.refresh(any(RefreshRequest.class)))
+                .thenThrow(new InvalidRefreshTokenException());
+
+        for (int i = 0; i < 3; i++) {
+            mockMvc.perform(post("/api/auth/refresh")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"refreshToken":"raw-refresh-token"}
+                                    """))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.status").value(401))
+                    .andExpect(jsonPath("$.error").value("Unauthorized"))
+                    .andExpect(jsonPath("$.message").value("Invalid refresh token"))
+                    .andExpect(jsonPath("$.path").value("/api/auth/refresh"));
+        }
+    }
+
+    @Test
+    void refreshReturns400ForMalformedRequest() throws Exception {
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":" "}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.fieldErrors.refreshToken").exists());
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.refreshToken").exists());
+    }
+
+    @Test
+    void refreshEndpointIsPublicAndOtherEndpointsRemainProtected() throws Exception {
+        when(authService.refresh(any(RefreshRequest.class))).thenReturn(refreshSuccessResponse());
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"raw-refresh-token"}
+                                """))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/auth/refresh"))
+                .andExpect(result -> assertTrue(
+                        result.getResponse().getStatus() == 401 || result.getResponse().getStatus() == 403,
+                        "Expected unauthenticated GET to be rejected"));
+    }
+
+    private RefreshResponse refreshSuccessResponse() {
+        return RefreshResponse.builder()
+                .accessToken("new.signed.jwt")
+                .tokenType("Bearer")
+                .expiresIn(900)
+                .user(UserSummary.builder()
+                        .id(1L)
+                        .name("Utakarsh Jain")
+                        .email("utakarsh@example.com")
+                        .role(Role.USER)
+                        .build())
+                .build();
+    }
+
     private LoginResponse loginSuccessResponse() {
         return LoginResponse.builder()
                 .accessToken("signed.jwt.token")
                 .tokenType("Bearer")
                 .expiresIn(900)
+                .refreshToken("raw-refresh-token")
                 .user(UserSummary.builder()
                         .id(1L)
                         .name("Utakarsh Jain")

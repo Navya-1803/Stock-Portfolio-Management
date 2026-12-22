@@ -5,6 +5,8 @@ import org.springframework.stereotype.Service;
 
 import com.stockportfolio.identity.dto.LoginRequest;
 import com.stockportfolio.identity.dto.LoginResponse;
+import com.stockportfolio.identity.dto.RefreshRequest;
+import com.stockportfolio.identity.dto.RefreshResponse;
 import com.stockportfolio.identity.dto.RegisterRequest;
 import com.stockportfolio.identity.dto.RegisterResponse;
 import com.stockportfolio.identity.dto.UserSummary;
@@ -21,11 +23,16 @@ public class AuthService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final RefreshTokenService refreshTokenService;
 
-    public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder, JwtService jwtService) {
+    public AuthService(UserRepository userRepository,
+                       PasswordEncoder passwordEncoder,
+                       JwtService jwtService,
+                       RefreshTokenService refreshTokenService) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
+        this.refreshTokenService = refreshTokenService;
     }
 
     public RegisterResponse register(RegisterRequest request) {
@@ -65,6 +72,23 @@ public class AuthService {
         }
 
         return LoginResponse.builder()
+                .accessToken(jwtService.generateAccessToken(user))
+                .tokenType("Bearer")
+                .expiresIn(jwtService.getAccessTokenExpirySeconds())
+                .refreshToken(refreshTokenService.generateAndPersist(user))
+                .user(UserSummary.builder()
+                        .id(user.getId())
+                        .name(user.getName())
+                        .email(user.getEmail())
+                        .role(user.getRole())
+                        .build())
+                .build();
+    }
+
+    public RefreshResponse refresh(RefreshRequest request) {
+        User user = refreshTokenService.validateAndGetUser(request.getRefreshToken());
+
+        return RefreshResponse.builder()
                 .accessToken(jwtService.generateAccessToken(user))
                 .tokenType("Bearer")
                 .expiresIn(jwtService.getAccessTokenExpirySeconds())

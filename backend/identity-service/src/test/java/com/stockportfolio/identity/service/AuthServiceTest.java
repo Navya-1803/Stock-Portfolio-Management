@@ -26,6 +26,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 import com.stockportfolio.identity.config.JwtProperties;
 import com.stockportfolio.identity.dto.LoginRequest;
 import com.stockportfolio.identity.dto.LoginResponse;
+import com.stockportfolio.identity.dto.RefreshRequest;
+import com.stockportfolio.identity.dto.RefreshResponse;
 import com.stockportfolio.identity.dto.RegisterRequest;
 import com.stockportfolio.identity.dto.RegisterResponse;
 import com.stockportfolio.identity.entity.User;
@@ -33,6 +35,7 @@ import com.stockportfolio.identity.enums.Role;
 import com.stockportfolio.identity.enums.UserStatus;
 import com.stockportfolio.identity.exception.EmailAlreadyExistsException;
 import com.stockportfolio.identity.exception.InvalidCredentialsException;
+import com.stockportfolio.identity.exception.InvalidRefreshTokenException;
 import com.stockportfolio.identity.repository.UserRepository;
 
 import io.jsonwebtoken.Claims;
@@ -48,6 +51,9 @@ class AuthServiceTest {
     @Mock
     private UserRepository userRepository;
 
+    @Mock
+    private RefreshTokenService refreshTokenService;
+
     private BCryptPasswordEncoder passwordEncoder;
     private JwtService jwtService;
     private AuthService authService;
@@ -59,7 +65,7 @@ class AuthServiceTest {
         properties.setSecret(TEST_SECRET);
         properties.setAccessTokenExpirySeconds(EXPIRY_SECONDS);
         jwtService = new JwtService(properties);
-        authService = new AuthService(userRepository, passwordEncoder, jwtService);
+        authService = new AuthService(userRepository, passwordEncoder, jwtService, refreshTokenService);
     }
 
     @Test
@@ -116,10 +122,11 @@ class AuthServiceTest {
     }
 
     @Test
-    void loginSucceedsForActiveUserAndReturnsValidJwt() {
+    void loginSucceedsForActiveUserAndReturnsValidJwtAndRefreshToken() {
         String hash = passwordEncoder.encode(RAW_PASSWORD);
         when(userRepository.findByEmail("utakarsh@example.com"))
                 .thenReturn(Optional.of(user(hash, UserStatus.ACTIVE, Role.USER)));
+        when(refreshTokenService.generateAndPersist(any(User.class))).thenReturn("raw-refresh-token");
 
         LoginResponse response = authService.login(LoginRequest.builder()
                 .email("utakarsh@example.com")
@@ -130,6 +137,7 @@ class AuthServiceTest {
         assertAll(
                 () -> assertEquals("Bearer", response.getTokenType()),
                 () -> assertEquals(EXPIRY_SECONDS, response.getExpiresIn()),
+                () -> assertEquals("raw-refresh-token", response.getRefreshToken()),
                 () -> assertEquals(1L, response.getUser().getId()),
                 () -> assertEquals("Utakarsh Jain", response.getUser().getName()),
                 () -> assertEquals("utakarsh@example.com", response.getUser().getEmail()),
@@ -202,6 +210,38 @@ class AuthServiceTest {
 
         assertEquals(unknownEmailMessage, badPasswordMessage);
         assertEquals(unknownEmailMessage, blockedMessage);
+    }
+
+    @Test
+    void refreshGeneratesNewAccessTokenForValidRefreshToken() {
+        User active = user(passwordEncoder.encode(RAW_PASSWORD), UserStatus.ACTIVE, Role.USER);
+        when(refreshTokenService.validateAndGetUser("raw-refresh-token")).thenReturn(active);
+
+        RefreshResponse response = authService.refresh(RefreshRequest.builder()
+                .refreshToken("raw-refresh-token")
+                .build());
+
+        Claims claims = jwtService.parseAccessToken(response.getAccessToken());
+        assertAll(
+                () -> assertEquals("Bearer", response.getTokenType()),
+                () -> assertEquals(EXPIRY_SECONDS, response.getExpiresIn()),
+                () -> assertEquals(1L, response.getUser().getId()),
+                () -> assertEquals("Utakarsh Jain", response.getUser().getName()),
+                () -> assertEquals("utakarsh@example.com", response.getUser().getEmail()),
+                () -> assertEquals(Role.USER, response.getUser().getRole()),
+                () -> assertEquals("1", claims.getSubject()),
+                () -> assertEquals("utakarsh@example.com", claims.get("email", String.class)),
+                () -> assertEquals("USER", claims.get("role", String.class))
+        );
+    }
+
+    @Test
+    void refreshRejectsInvalidRefreshToken() {
+        when(refreshTokenService.validateAndGetUser("bad-token"))
+                .thenThrow(new InvalidRefreshTokenException());
+
+        assertThrows(InvalidRefreshTokenException.class,
+                () -> authService.refresh(RefreshRequest.builder().refreshToken("bad-token").build()));
     }
 
     private LoginRequest loginRequest(String email, String password) {

@@ -24,6 +24,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.stockportfolio.identity.controller.AuthController;
 import com.stockportfolio.identity.dto.LoginRequest;
 import com.stockportfolio.identity.dto.LoginResponse;
+import com.stockportfolio.identity.dto.RefreshRequest;
+import com.stockportfolio.identity.dto.RefreshResponse;
 import com.stockportfolio.identity.dto.RegisterRequest;
 import com.stockportfolio.identity.dto.RegisterResponse;
 import com.stockportfolio.identity.dto.UserSummary;
@@ -93,8 +95,23 @@ class SecurityConfigTest {
     }
 
     @Test
-    void nonAuthEndpointsRemainProtectedByDefault() throws Exception {
-        for (String uri : new String[] {"/api/auth/login", "/api/auth/register", "/api/portfolios"}) {
+    void refreshIsPubliclyAccessibleAndOtherEndpointsRemainProtectedByDefault() throws Exception {
+        when(authService.refresh(any(RefreshRequest.class))).thenReturn(RefreshResponse.builder()
+                .accessToken("new.signed.jwt.token")
+                .tokenType("Bearer")
+                .expiresIn(900)
+                .user(UserSummary.builder().id(1L).name("Utakarsh Jain")
+                        .email("utakarsh@example.com").role(Role.USER).build())
+                .build());
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"raw-refresh-token"}
+                                """))
+                .andExpect(status().isOk());
+
+        for (String uri : new String[] {"/api/auth/login", "/api/auth/register", "/api/auth/refresh", "/api/portfolios"}) {
             int status = mockMvc.perform(get(uri)).andReturn().getResponse().getStatus();
             assertTrue(status == 401 || status == 403,
                     "Expected unauthenticated GET " + uri + " to be rejected, got " + status);
