@@ -31,6 +31,7 @@ import com.stockportfolio.identity.dto.RegisterResponse;
 import com.stockportfolio.identity.dto.UserSummary;
 import com.stockportfolio.identity.enums.Role;
 import com.stockportfolio.identity.enums.UserStatus;
+import com.stockportfolio.identity.repository.UserRepository;
 import com.stockportfolio.identity.service.AuthService;
 import com.stockportfolio.identity.service.JwtService;
 
@@ -49,6 +50,9 @@ class SecurityConfigTest {
 
     @MockitoBean
     private JwtService jwtService;
+
+    @MockitoBean
+    private UserRepository userRepository;
 
     @Test
     void passwordEncoderBeanIsBcrypt() {
@@ -110,7 +114,8 @@ class SecurityConfigTest {
                                 """))
                 .andExpect(status().isOk());
 
-        for (String uri : new String[] {"/api/auth/login", "/api/auth/register", "/api/auth/refresh", "/api/portfolios"}) {
+        for (String uri : new String[] {"/api/auth/login", "/api/auth/register", "/api/auth/refresh",
+                "/api/auth/logout", "/api/portfolios"}) {
             int status = mockMvc.perform(get(uri)).andReturn().getResponse().getStatus();
             assertTrue(status == 401 || status == 403,
                     "Expected unauthenticated GET " + uri + " to be rejected, got " + status);

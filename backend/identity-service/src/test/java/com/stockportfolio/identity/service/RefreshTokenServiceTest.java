@@ -186,6 +186,72 @@ class RefreshTokenServiceTest {
         verify(refreshTokenRepository, never()).findByTokenHashForUpdate(any());
     }
 
+    @Test
+    void revokeMarksOwnTokenAsRevokedUsingPessimisticLock() {
+        String rawToken = "own-refresh-token";
+        String hash = refreshTokenService.hash(rawToken);
+        RefreshToken record = stored(activeUser, hash, LocalDateTime.now().plusDays(3), false);
+        when(refreshTokenRepository.findByTokenHashForUpdate(hash)).thenReturn(Optional.of(record));
+
+        refreshTokenService.revoke(rawToken, 1L);
+
+        assertAll(
+                () -> assertTrue(record.isRevoked()),
+                () -> verify(refreshTokenRepository).findByTokenHashForUpdate(hash),
+                () -> verify(refreshTokenRepository, never()).saveAndFlush(any())
+        );
+    }
+
+    @Test
+    void revokeIsIdempotentForAlreadyRevokedOwnToken() {
+        String rawToken = "already-revoked-own-token";
+        String hash = refreshTokenService.hash(rawToken);
+        when(refreshTokenRepository.findByTokenHashForUpdate(hash))
+                .thenReturn(Optional.of(stored(activeUser, hash, LocalDateTime.now().plusDays(3), true)));
+
+        refreshTokenService.revoke(rawToken, 1L);
+
+        verify(refreshTokenRepository).findByTokenHashForUpdate(hash);
+    }
+
+    @Test
+    void revokeHandlesExpiredOwnTokenSafely() {
+        String rawToken = "expired-own-token";
+        String hash = refreshTokenService.hash(rawToken);
+        RefreshToken record = stored(activeUser, hash, LocalDateTime.now().minusSeconds(10), false);
+        when(refreshTokenRepository.findByTokenHashForUpdate(hash)).thenReturn(Optional.of(record));
+
+        refreshTokenService.revoke(rawToken, 1L);
+
+        assertTrue(record.isRevoked());
+    }
+
+    @Test
+    void revokeRejectsAnotherUsersTokenWithoutRevokingIt() {
+        String rawToken = "other-users-refresh-token";
+        String hash = refreshTokenService.hash(rawToken);
+        User otherUser = user(UserStatus.ACTIVE);
+        ReflectionTestUtils.setField(otherUser, "id", 2L);
+        RefreshToken record = stored(otherUser, hash, LocalDateTime.now().plusDays(3), false);
+        when(refreshTokenRepository.findByTokenHashForUpdate(hash)).thenReturn(Optional.of(record));
+
+        assertThrows(InvalidRefreshTokenException.class, () -> refreshTokenService.revoke(rawToken, 1L));
+        assertFalse(record.isRevoked());
+    }
+
+    @Test
+    void revokeRejectsUnknownInvalidAndBlankTokens() {
+        String unknownToken = "unknown-refresh-token";
+        when(refreshTokenRepository.findByTokenHashForUpdate(refreshTokenService.hash(unknownToken)))
+                .thenReturn(Optional.empty());
+
+        assertThrows(InvalidRefreshTokenException.class, () -> refreshTokenService.revoke(unknownToken, 1L));
+        assertThrows(InvalidRefreshTokenException.class,
+                () -> refreshTokenService.revoke("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature", 1L));
+        assertThrows(InvalidRefreshTokenException.class, () -> refreshTokenService.revoke("  ", 1L));
+        assertThrows(InvalidRefreshTokenException.class, () -> refreshTokenService.revoke(unknownToken, null));
+    }
+
     private void assertRotationRejectedForStatus(UserStatus status) {
         String rawToken = status.name().toLowerCase() + "-user-refresh-token";
         String hash = refreshTokenService.hash(rawToken);

@@ -1,8 +1,11 @@
 package com.stockportfolio.identity.controller;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -10,18 +13,24 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.stockportfolio.identity.config.SecurityConfig;
 import com.stockportfolio.identity.dto.LoginRequest;
 import com.stockportfolio.identity.dto.LoginResponse;
+import com.stockportfolio.identity.dto.LogoutRequest;
+import com.stockportfolio.identity.dto.LogoutResponse;
 import com.stockportfolio.identity.dto.RefreshRequest;
 import com.stockportfolio.identity.dto.RefreshResponse;
 import com.stockportfolio.identity.dto.RegisterRequest;
@@ -32,6 +41,8 @@ import com.stockportfolio.identity.enums.UserStatus;
 import com.stockportfolio.identity.exception.EmailAlreadyExistsException;
 import com.stockportfolio.identity.exception.InvalidCredentialsException;
 import com.stockportfolio.identity.exception.InvalidRefreshTokenException;
+import com.stockportfolio.identity.security.AuthenticatedUser;
+import com.stockportfolio.identity.repository.UserRepository;
 import com.stockportfolio.identity.service.AuthService;
 import com.stockportfolio.identity.service.JwtService;
 
@@ -62,6 +73,9 @@ class AuthControllerTest {
 
     @MockitoBean
     private JwtService jwtService;
+
+    @MockitoBean
+    private UserRepository userRepository;
 
     @Test
     void registerReturns201WithoutExposingPassword() throws Exception {
@@ -283,6 +297,90 @@ class AuthControllerTest {
                 .andExpect(result -> assertTrue(
                         result.getResponse().getStatus() == 401 || result.getResponse().getStatus() == 403,
                         "Expected unauthenticated GET to be rejected"));
+    }
+
+    @Test
+    void authenticatedLogoutReturns200AndPassesAuthenticatedUserId() throws Exception {
+        when(authService.logout(any(LogoutRequest.class), eq(1L)))
+                .thenReturn(LogoutResponse.builder().message("Logged out successfully").build());
+
+        mockMvc.perform(post("/api/auth/logout")
+                        .with(authenticatedPrincipal(1L))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"raw-refresh-token"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message").value("Logged out successfully"))
+                .andExpect(jsonPath("$.refreshToken").doesNotExist())
+                .andExpect(jsonPath("$.tokenHash").doesNotExist());
+
+        verify(authService).logout(any(LogoutRequest.class), eq(1L));
+    }
+
+    @Test
+    void unauthenticatedLogoutReturns401() throws Exception {
+        mockMvc.perform(post("/api/auth/logout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"raw-refresh-token"}
+                                """))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.message").value("Authentication required"));
+    }
+
+    @Test
+    void malformedLogoutRequestReturns400() throws Exception {
+        mockMvc.perform(post("/api/auth/logout")
+                        .with(authenticatedPrincipal(1L))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.refreshToken").exists());
+
+        mockMvc.perform(post("/api/auth/logout")
+                        .with(authenticatedPrincipal(1L))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"   "}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.refreshToken").exists());
+
+        mockMvc.perform(post("/api/auth/logout")
+                        .with(authenticatedPrincipal(1L))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("not-json"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Malformed request body"));
+    }
+
+    @Test
+    void logoutReturns401WhenTokenInvalidOrBelongsToAnotherUser() throws Exception {
+        when(authService.logout(any(LogoutRequest.class), eq(1L)))
+                .thenThrow(new InvalidRefreshTokenException());
+
+        for (int i = 0; i < 2; i++) {
+            mockMvc.perform(post("/api/auth/logout")
+                            .with(authenticatedPrincipal(1L))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"refreshToken":"other-users-or-invalid-token"}
+                                    """))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.status").value(401))
+                    .andExpect(jsonPath("$.message").value("Invalid refresh token"))
+                    .andExpect(jsonPath("$.path").value("/api/auth/logout"));
+        }
+    }
+
+    private org.springframework.test.web.servlet.request.RequestPostProcessor authenticatedPrincipal(long userId) {
+        return SecurityMockMvcRequestPostProcessors.authentication(
+                new UsernamePasswordAuthenticationToken(
+                        new AuthenticatedUser(userId, "utakarsh@example.com", Role.USER),
+                        null,
+                        List.of(new SimpleGrantedAuthority("ROLE_USER"))));
     }
 
     private RefreshResponse refreshSuccessResponse() {

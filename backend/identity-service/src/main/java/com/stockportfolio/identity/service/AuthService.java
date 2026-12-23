@@ -6,6 +6,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.stockportfolio.identity.dto.LoginRequest;
 import com.stockportfolio.identity.dto.LoginResponse;
+import com.stockportfolio.identity.dto.LogoutRequest;
+import com.stockportfolio.identity.dto.LogoutResponse;
 import com.stockportfolio.identity.dto.RefreshRequest;
 import com.stockportfolio.identity.dto.RefreshResponse;
 import com.stockportfolio.identity.dto.RegisterRequest;
@@ -72,11 +74,13 @@ public class AuthService {
             throw new InvalidCredentialsException();
         }
 
+        String refreshToken = refreshTokenService.generateAndPersist(user);
+
         return LoginResponse.builder()
                 .accessToken(jwtService.generateAccessToken(user))
                 .tokenType("Bearer")
                 .expiresIn(jwtService.getAccessTokenExpirySeconds())
-                .refreshToken(refreshTokenService.generateAndPersist(user))
+                .refreshToken(refreshToken)
                 .user(UserSummary.builder()
                         .id(user.getId())
                         .name(user.getName())
@@ -96,6 +100,13 @@ public class AuthService {
                 .refreshToken(rotation.rawRefreshToken())
                 .tokenType("Bearer")
                 .expiresIn(jwtService.getAccessTokenExpirySeconds())
+                .build();
+    }
+
+    public LogoutResponse logout(LogoutRequest request, Long authenticatedUserId) {
+        refreshTokenService.revoke(request.getRefreshToken(), authenticatedUserId);
+        return LogoutResponse.builder()
+                .message("Logged out successfully")
                 .build();
     }
 }

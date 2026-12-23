@@ -71,6 +71,23 @@ public class RefreshTokenService {
         return new RotationResult(user, newRawToken);
     }
 
+    @Transactional
+    public void revoke(String rawToken, Long userId) {
+        if (rawToken == null || rawToken.isBlank() || isJwtFormat(rawToken) || userId == null) {
+            throw new InvalidRefreshTokenException();
+        }
+
+        RefreshToken stored = refreshTokenRepository.findByTokenHashForUpdate(hash(rawToken))
+                .orElseThrow(InvalidRefreshTokenException::new);
+
+        User user = stored.getUser();
+        if (user == null || !userId.equals(user.getId())) {
+            throw new InvalidRefreshTokenException();
+        }
+
+        stored.setRevoked(true);
+    }
+
     public String hash(String rawToken) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")

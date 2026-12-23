@@ -26,6 +26,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 import com.stockportfolio.identity.config.JwtProperties;
 import com.stockportfolio.identity.dto.LoginRequest;
 import com.stockportfolio.identity.dto.LoginResponse;
+import com.stockportfolio.identity.dto.LogoutRequest;
+import com.stockportfolio.identity.dto.LogoutResponse;
 import com.stockportfolio.identity.dto.RefreshRequest;
 import com.stockportfolio.identity.dto.RefreshResponse;
 import com.stockportfolio.identity.dto.RegisterRequest;
@@ -182,6 +184,7 @@ class AuthServiceTest {
         InvalidCredentialsException ex = assertThrows(InvalidCredentialsException.class,
                 () -> authService.login(loginRequest("utakarsh@example.com", RAW_PASSWORD)));
         assertEquals("Invalid email or password", ex.getMessage());
+        verify(refreshTokenService, never()).generateAndPersist(any());
     }
 
     @Test
@@ -193,6 +196,7 @@ class AuthServiceTest {
         InvalidCredentialsException ex = assertThrows(InvalidCredentialsException.class,
                 () -> authService.login(loginRequest("utakarsh@example.com", RAW_PASSWORD)));
         assertEquals("Invalid email or password", ex.getMessage());
+        verify(refreshTokenService, never()).generateAndPersist(any());
     }
 
     @Test
@@ -240,6 +244,24 @@ class AuthServiceTest {
 
         assertThrows(InvalidRefreshTokenException.class,
                 () -> authService.refresh(RefreshRequest.builder().refreshToken("bad-token").build()));
+    }
+
+    @Test
+    void logoutRevokesTokenForAuthenticatedUserAndReturnsSuccessMessage() {
+        LogoutResponse response = authService.logout(
+                LogoutRequest.builder().refreshToken("own-refresh-token").build(), 1L);
+
+        assertEquals("Logged out successfully", response.getMessage());
+        verify(refreshTokenService).revoke("own-refresh-token", 1L);
+    }
+
+    @Test
+    void logoutPropagatesInvalidRefreshTokenException() {
+        org.mockito.Mockito.doThrow(new InvalidRefreshTokenException())
+                .when(refreshTokenService).revoke("other-users-token", 1L);
+
+        assertThrows(InvalidRefreshTokenException.class,
+                () -> authService.logout(LogoutRequest.builder().refreshToken("other-users-token").build(), 1L));
     }
 
     private LoginRequest loginRequest(String email, String password) {

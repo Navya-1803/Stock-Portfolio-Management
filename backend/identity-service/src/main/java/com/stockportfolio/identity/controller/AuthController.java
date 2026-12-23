@@ -2,6 +2,7 @@ package com.stockportfolio.identity.controller;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -9,6 +10,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.stockportfolio.identity.dto.LoginRequest;
 import com.stockportfolio.identity.dto.LoginResponse;
+import com.stockportfolio.identity.dto.LogoutRequest;
+import com.stockportfolio.identity.dto.LogoutResponse;
 import com.stockportfolio.identity.dto.RefreshRequest;
 import com.stockportfolio.identity.dto.RefreshResponse;
 import com.stockportfolio.identity.dto.RegisterRequest;
@@ -41,5 +44,11 @@ public class AuthController {
     @PostMapping("/refresh")
     public ResponseEntity<RefreshResponse> refresh(@Valid @RequestBody RefreshRequest request) {
         return ResponseEntity.ok(authService.refresh(request));
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<LogoutResponse> logout(@AuthenticationPrincipal(expression = "id") Long authenticatedUserId,
+                                                 @Valid @RequestBody LogoutRequest request) {
+        return ResponseEntity.ok(authService.logout(request, authenticatedUserId));
     }
 }
