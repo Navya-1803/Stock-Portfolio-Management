@@ -17,7 +17,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -28,10 +31,12 @@ import com.stockportfolio.identity.enums.Role;
 import com.stockportfolio.identity.repository.RefreshTokenRepository;
 import com.stockportfolio.identity.repository.UserRepository;
 import com.stockportfolio.identity.service.JwtService;
+import com.stockportfolio.identity.support.AccountVerificationTestSupport;
 
 import io.jsonwebtoken.Claims;
 
 @SpringBootTest
+@RecordApplicationEvents
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Import(RbacTestController.class)
@@ -39,6 +44,12 @@ class RbacIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private ApplicationEvents applicationEvents;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Autowired
     private UserRepository userRepository;
@@ -57,7 +68,16 @@ class RbacIntegrationTest {
             List<RefreshToken> tokens = refreshTokenRepository.findAll().stream()
                     .filter(token -> createdUserIds.contains(token.getUser().getId()))
                     .toList();
+
             refreshTokenRepository.deleteAll(tokens);
+
+            for (Long userId : createdUserIds) {
+                jdbcTemplate.update(
+                        "DELETE FROM account_security_tokens WHERE user_id = ?",
+                        userId
+                );
+            }
+
             userRepository.deleteAllById(createdUserIds);
             createdUserIds.clear();
         }
@@ -75,8 +95,16 @@ class RbacIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.role").value("USER"));
 
+        AccountVerificationTestSupport.verifyEmail(
+                mockMvc,
+                applicationEvents,
+                email
+        );
+
         AuthTokens tokens = login(email);
+
         Claims claims = jwtService.parseAccessToken(tokens.accessToken());
+
         assertEquals("USER", claims.get("role", String.class));
 
         mockMvc.perform(get("/api/test/role/user")
@@ -109,13 +137,21 @@ class RbacIntegrationTest {
     @Test
     void adminCanAccessAdminAndUserAuthorizedResources() throws Exception {
         AuthTokens userTokens = registerAndLogin();
+
         promoteToAdmin(userTokens.userId());
+
         AuthTokens adminTokens = login(userTokens.email());
+
         Claims claims = jwtService.parseAccessToken(adminTokens.accessToken());
+
         assertEquals("ADMIN", claims.get("role", String.class));
 
-        for (String uri : new String[] {"/api/test/role/admin", "/api/admin/ping",
-                "/api/test/role/user", "/api/user/ping"}) {
+        for (String uri : new String[]{
+                "/api/test/role/admin",
+                "/api/admin/ping",
+                "/api/test/role/user",
+                "/api/user/ping"
+        }) {
             mockMvc.perform(get(uri)
                             .header("Authorization", "Bearer " + adminTokens.accessToken()))
                     .andExpect(status().isOk())
@@ -128,7 +164,10 @@ class RbacIntegrationTest {
     void userCannotAccessAdminOnlyResourcesWith403() throws Exception {
         AuthTokens tokens = registerAndLogin();
 
-        for (String uri : new String[] {"/api/test/role/admin", "/api/admin/ping"}) {
+        for (String uri : new String[]{
+                "/api/test/role/admin",
+                "/api/admin/ping"
+        }) {
             mockMvc.perform(get(uri)
                             .header("Authorization", "Bearer " + tokens.accessToken()))
                     .andExpect(status().isForbidden())
@@ -141,8 +180,13 @@ class RbacIntegrationTest {
 
     @Test
     void unauthenticatedRequestsToProtectedResourcesReturn401() throws Exception {
-        for (String uri : new String[] {"/api/test/role/user", "/api/test/role/admin",
-                "/api/user/ping", "/api/admin/ping", "/api/auth/logout"}) {
+        for (String uri : new String[]{
+                "/api/test/role/user",
+                "/api/test/role/admin",
+                "/api/user/ping",
+                "/api/admin/ping",
+                "/api/auth/logout"
+        }) {
             mockMvc.perform(get(uri))
                     .andExpect(status().isUnauthorized())
                     .andExpect(jsonPath("$.status").value(401));
@@ -152,6 +196,7 @@ class RbacIntegrationTest {
     @Test
     void publicEndpointsRemainAccessibleWithoutAccessToken() throws Exception {
         String email = uniqueEmail();
+
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -159,6 +204,12 @@ class RbacIntegrationTest {
                                 """.formatted(email)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.role").value("USER"));
+
+        AccountVerificationTestSupport.verifyEmail(
+                mockMvc,
+                applicationEvents,
+                email
+        );
 
         MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -169,7 +220,11 @@ class RbacIntegrationTest {
                 .andExpect(jsonPath("$.accessToken").isNotEmpty())
                 .andExpect(jsonPath("$.refreshToken").isNotEmpty())
                 .andReturn();
-        String refreshToken = JsonPath.read(loginResult.getResponse().getContentAsString(), "$.refreshToken");
+
+        String refreshToken = JsonPath.read(
+                loginResult.getResponse().getContentAsString(),
+                "$.refreshToken"
+        );
 
         mockMvc.perform(post("/api/auth/refresh")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -204,40 +259,76 @@ class RbacIntegrationTest {
     @Test
     void jwtRoleClaimMapsToSpringSecurityAuthorities() throws Exception {
         AuthTokens userTokens = registerAndLogin();
+
         promoteToAdmin(userTokens.userId());
+
         AuthTokens adminTokens = login(userTokens.email());
 
-        assertEquals("USER", jwtService.parseAccessToken(userTokens.accessToken()).get("role", String.class));
-        assertEquals("ADMIN", jwtService.parseAccessToken(adminTokens.accessToken()).get("role", String.class));
+        assertEquals(
+                "USER",
+                jwtService.parseAccessToken(userTokens.accessToken())
+                        .get("role", String.class)
+        );
+
+        assertEquals(
+                "ADMIN",
+                jwtService.parseAccessToken(adminTokens.accessToken())
+                        .get("role", String.class)
+        );
 
         // DB is authoritative for role/status: an existing token now reflects current DB role.
+
         MvcResult promotedResult = mockMvc.perform(get("/api/admin/ping")
                         .header("Authorization", "Bearer " + userTokens.accessToken()))
-                .andExpect(status().isOk()).andReturn();
+                .andExpect(status().isOk())
+                .andReturn();
+
         MvcResult adminResult = mockMvc.perform(get("/api/admin/ping")
                         .header("Authorization", "Bearer " + adminTokens.accessToken()))
-                .andExpect(status().isOk()).andReturn();
+                .andExpect(status().isOk())
+                .andReturn();
 
-        assertEquals(List.of("ROLE_ADMIN"),
-                JsonPath.read(promotedResult.getResponse().getContentAsString(), "$.authorities"));
-        assertEquals(List.of("ROLE_ADMIN"),
-                JsonPath.read(adminResult.getResponse().getContentAsString(), "$.authorities"));
+        assertEquals(
+                List.of("ROLE_ADMIN"),
+                JsonPath.read(
+                        promotedResult.getResponse().getContentAsString(),
+                        "$.authorities"
+                )
+        );
+
+        assertEquals(
+                List.of("ROLE_ADMIN"),
+                JsonPath.read(
+                        adminResult.getResponse().getContentAsString(),
+                        "$.authorities"
+                )
+        );
     }
 
     private void promoteToAdmin(Long userId) {
         User user = userRepository.findById(userId).orElseThrow();
+
         user.setRole(Role.ADMIN);
+
         userRepository.saveAndFlush(user);
     }
 
     private AuthTokens registerAndLogin() throws Exception {
         String email = uniqueEmail();
+
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"name":"RBAC Test","email":"%s","password":"StrongPassword@123"}
                                 """.formatted(email)))
                 .andExpect(status().isCreated());
+
+        AccountVerificationTestSupport.verifyEmail(
+                mockMvc,
+                applicationEvents,
+                email
+        );
+
         return login(email);
     }
 
@@ -249,20 +340,33 @@ class RbacIntegrationTest {
                                 """.formatted(email)))
                 .andExpect(status().isOk())
                 .andReturn();
+
         String body = loginResult.getResponse().getContentAsString();
+
         Long userId = ((Number) JsonPath.read(body, "$.user.id")).longValue();
+
         if (!createdUserIds.contains(userId)) {
             createdUserIds.add(userId);
         }
-        return new AuthTokens(userId, email,
+
+        return new AuthTokens(
+                userId,
+                email,
                 JsonPath.read(body, "$.accessToken"),
-                JsonPath.read(body, "$.refreshToken"));
+                JsonPath.read(body, "$.refreshToken")
+        );
     }
 
     private String uniqueEmail() {
-        return "rbac-int-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12) + "@example.com";
+        return "rbac-int-"
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 10)
+                + "@example.com";
     }
 
-    private record AuthTokens(Long userId, String email, String accessToken, String refreshToken) {
+    private record AuthTokens(
+            Long userId,
+            String email,
+            String accessToken,
+            String refreshToken) {
     }
 }

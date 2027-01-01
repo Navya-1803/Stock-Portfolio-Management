@@ -24,4 +24,5 @@ public class RegisterResponse {
     private Role role;
     private UserStatus status;
     private LocalDateTime createdAt;
+    private boolean emailVerified;
 }

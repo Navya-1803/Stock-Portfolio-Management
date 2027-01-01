@@ -9,6 +9,7 @@ import java.util.Base64;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 
 import com.stockportfolio.identity.config.RefreshTokenProperties;
 import com.stockportfolio.identity.entity.RefreshToken;
@@ -59,7 +60,10 @@ public class RefreshTokenService {
         }
 
         User user = stored.getUser();
-        if (user == null || user.getStatus() != UserStatus.ACTIVE) {
+        // Only active and verified users can refresh their sessions
+        if (user == null
+                || user.getStatus() != UserStatus.ACTIVE
+                || !user.isEmailVerified()) {
             throw new InvalidRefreshTokenException();
         }
 
@@ -120,5 +124,12 @@ public class RefreshTokenService {
 
     private boolean isJwtFormat(String token) {
         return token.startsWith("eyJ") && token.split("\\.").length == 3;
+    }
+
+    // Revoke all existing refresh sessions belonging to the user
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void revokeAllForUser(Long userId) {
+
+        refreshTokenRepository.revokeAllByUserId(userId);
     }
 }
