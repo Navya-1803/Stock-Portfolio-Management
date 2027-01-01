@@ -20,7 +20,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -32,8 +35,10 @@ import com.stockportfolio.identity.enums.UserStatus;
 import com.stockportfolio.identity.repository.RefreshTokenRepository;
 import com.stockportfolio.identity.repository.UserRepository;
 import com.stockportfolio.identity.service.RefreshTokenService;
+import com.stockportfolio.identity.support.AccountVerificationTestSupport;
 
 @SpringBootTest
+@RecordApplicationEvents
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Import(com.stockportfolio.identity.security.RbacTestController.class)
@@ -41,6 +46,12 @@ class AccountStatusIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private ApplicationEvents applicationEvents;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Autowired
     private UserRepository userRepository;
@@ -59,7 +70,16 @@ class AccountStatusIntegrationTest {
             List<RefreshToken> tokens = refreshTokenRepository.findAll().stream()
                     .filter(token -> createdUserIds.contains(token.getUser().getId()))
                     .toList();
+
             refreshTokenRepository.deleteAll(tokens);
+
+            for (Long userId : createdUserIds) {
+                jdbcTemplate.update(
+                        "DELETE FROM account_security_tokens WHERE user_id = ?",
+                        userId
+                );
+            }
+
             userRepository.deleteAllById(createdUserIds);
             createdUserIds.clear();
         }
@@ -70,7 +90,9 @@ class AccountStatusIntegrationTest {
         LoginResult target = registerAndLogin(uniqueEmail("status-user"));
         LoginResult user = registerAndLogin(uniqueEmail("status-user"));
         LoginResult admin = registerAndLogin(uniqueEmail("status-admin"));
+
         promoteToAdmin(admin.userId());
+
         LoginResult adminLogin = login(admin.email());
 
         mockMvc.perform(patch("/api/admin/users/" + target.userId() + "/status")
@@ -99,6 +121,7 @@ class AccountStatusIntegrationTest {
                 .andExpect(jsonPath("$.status").value("BLOCKED"));
 
         User updated = userRepository.findById(target.userId()).orElseThrow();
+
         assertEquals(UserStatus.BLOCKED, updated.getStatus());
         assertEquals(Role.USER, updated.getRole());
         assertEquals(target.email(), updated.getEmail());
@@ -107,11 +130,15 @@ class AccountStatusIntegrationTest {
     @Test
     void inactiveAndBlockedUsersCannotLoginAndNoRefreshTokenIsCreated() throws Exception {
         String inactiveEmail = uniqueEmail("inactive");
+
         register(inactiveEmail);
+
         User inactive = userRepository.findByEmail(inactiveEmail).orElseThrow();
+
         createdUserIds.add(inactive.getId());
         inactive.setStatus(UserStatus.INACTIVE);
         userRepository.saveAndFlush(inactive);
+
         long before = countTokensFor(inactive.getId());
 
         mockMvc.perform(post("/api/auth/login")
@@ -119,14 +146,19 @@ class AccountStatusIntegrationTest {
                         .content(loginJson(inactiveEmail)))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.message").value("Invalid email or password"));
+
         assertEquals(before, countTokensFor(inactive.getId()));
 
         String blockedEmail = uniqueEmail("blocked");
+
         register(blockedEmail);
+
         User blocked = userRepository.findByEmail(blockedEmail).orElseThrow();
+
         createdUserIds.add(blocked.getId());
         blocked.setStatus(UserStatus.BLOCKED);
         userRepository.saveAndFlush(blocked);
+
         before = countTokensFor(blocked.getId());
 
         mockMvc.perform(post("/api/auth/login")
@@ -134,6 +166,7 @@ class AccountStatusIntegrationTest {
                         .content(loginJson(blockedEmail)))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.message").value("Invalid email or password"));
+
         assertEquals(before, countTokensFor(blocked.getId()));
     }
 
@@ -141,7 +174,9 @@ class AccountStatusIntegrationTest {
     void statusChangeBlocksExistingJwtAndRefresh() throws Exception {
         LoginResult target = registerAndLogin(uniqueEmail("status-live"));
         LoginResult admin = registerAndLogin(uniqueEmail("status-admin"));
+
         promoteToAdmin(admin.userId());
+
         LoginResult adminLogin = login(admin.email());
 
         mockMvc.perform(get("/api/test/role/user")
@@ -167,14 +202,21 @@ class AccountStatusIntegrationTest {
                                 """.formatted(target.refreshToken())))
                 .andExpect(status().isUnauthorized());
 
-        assertFalse(refreshTokenRepository.findByTokenHash(refreshTokenService.hash(target.refreshToken()))
-                .orElseThrow().isRevoked(), "Rejected refresh must not create a new active token by revoking semantics unexpectedly except existing behavior");
+        assertFalse(
+                refreshTokenRepository
+                        .findByTokenHash(refreshTokenService.hash(target.refreshToken()))
+                        .orElseThrow()
+                        .isRevoked(),
+                "Rejected refresh must not create a new active token by revoking semantics unexpectedly except existing behavior"
+        );
     }
 
     @Test
     void invalidStatusAndMissingUserReturnProperErrors() throws Exception {
         LoginResult admin = registerAndLogin(uniqueEmail("status-admin"));
+
         promoteToAdmin(admin.userId());
+
         LoginResult adminLogin = login(admin.email());
 
         mockMvc.perform(patch("/api/admin/users/999999/status")
@@ -205,6 +247,7 @@ class AccountStatusIntegrationTest {
                 .andExpect(status().isForbidden());
 
         promoteToAdmin(target.userId());
+
         mockMvc.perform(get("/api/admin/ping")
                         .header("Authorization", "Bearer " + target.accessToken()))
                 .andExpect(status().isOk())
@@ -212,12 +255,14 @@ class AccountStatusIntegrationTest {
                 .andExpect(jsonPath("$.authorities[0]").value("ROLE_ADMIN"));
 
         User user = userRepository.findById(target.userId()).orElseThrow();
+
         user.setRole(Role.USER);
         userRepository.saveAndFlush(user);
 
         mockMvc.perform(get("/api/admin/ping")
                         .header("Authorization", "Bearer " + target.accessToken()))
                 .andExpect(status().isForbidden());
+
         mockMvc.perform(get("/api/user/ping")
                         .header("Authorization", "Bearer " + target.accessToken()))
                 .andExpect(status().isOk())
@@ -225,11 +270,14 @@ class AccountStatusIntegrationTest {
     }
 
     private long countTokensFor(Long userId) {
-        return refreshTokenRepository.findAll().stream().filter(t -> t.getUser().getId().equals(userId)).count();
+        return refreshTokenRepository.findAll().stream()
+                .filter(t -> t.getUser().getId().equals(userId))
+                .count();
     }
 
     private void promoteToAdmin(Long userId) {
         User user = userRepository.findById(userId).orElseThrow();
+
         user.setRole(Role.ADMIN);
         userRepository.saveAndFlush(user);
     }
@@ -241,6 +289,12 @@ class AccountStatusIntegrationTest {
                                 {"name":"Status User","email":"%s","password":"StrongPassword@123"}
                                 """.formatted(email)))
                 .andExpect(status().isCreated());
+
+        AccountVerificationTestSupport.verifyEmail(
+                mockMvc,
+                applicationEvents,
+                email
+        );
     }
 
     private LoginResult registerAndLogin(String email) throws Exception {
@@ -254,14 +308,21 @@ class AccountStatusIntegrationTest {
                         .content(loginJson(email)))
                 .andExpect(status().isOk())
                 .andReturn();
+
         String body = loginResult.getResponse().getContentAsString();
+
         Long userId = ((Number) JsonPath.read(body, "$.user.id")).longValue();
+
         if (!createdUserIds.contains(userId)) {
             createdUserIds.add(userId);
         }
-        return new LoginResult(userId, email,
+
+        return new LoginResult(
+                userId,
+                email,
                 JsonPath.read(body, "$.accessToken"),
-                JsonPath.read(body, "$.refreshToken"));
+                JsonPath.read(body, "$.refreshToken")
+        );
     }
 
     private String loginJson(String email) {
@@ -271,9 +332,15 @@ class AccountStatusIntegrationTest {
     }
 
     private String uniqueEmail(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10) + "@example.com";
+        return prefix + "-"
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 10)
+                + "@example.com";
     }
 
-    private record LoginResult(Long userId, String email, String accessToken, String refreshToken) {
+    private record LoginResult(
+            Long userId,
+            String email,
+            String accessToken,
+            String refreshToken) {
     }
 }
